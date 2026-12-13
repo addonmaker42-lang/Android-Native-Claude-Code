@@ -22,14 +22,25 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
+      # Runner ubuntu-latest sudah membawa Android SDK (ANDROID_HOME); cukup terima lisensi.
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
       - name: Build debug APK
-        run: gradle :app:assembleDebug --stacktrace --no-daemon
+        run: |
+          set -o pipefail
+          gradle :app:assembleDebug --stacktrace --no-daemon 2>&1 | tee build.log
+
+      - name: Report build errors as annotation
+        if: failure()
+        run: |
+          { grep -E "^e: |error:|What went wrong|Could not|FAILURE|Execution failed|Caused by|Unresolved|not found" build.log | head -60; } > errors.txt || true
+          msg=$(sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g' errors.txt | cut -c1-30000)
+          echo "::error title=Build errors::$msg"
 
       - name: Rename APK
         run: |
