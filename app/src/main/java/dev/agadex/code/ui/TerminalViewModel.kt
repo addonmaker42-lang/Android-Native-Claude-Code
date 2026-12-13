@@ -28,6 +28,8 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+data class SkillDraft(val name: String, val description: String, val body: String, val isNew: Boolean)
+
 data class ProviderForm(val hasKey: Boolean, val model: String, val baseUrl: String)
 
 class Approval(val req: PermissionRequest, val answer: CompletableDeferred<Decision>)
@@ -62,11 +64,17 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
     private val internalRoot = File(app.filesDir, "workspace").apply { mkdirs() }
     private fun externalRoot(): File? = app.getExternalFilesDir(null)?.let { File(it, "workspace") }
     private val tools = ToolRunner(
-        if (store.externalWorkspace) externalRoot() ?: internalRoot else internalRoot, http
+        if (store.externalWorkspace) externalRoot() ?: internalRoot else internalRoot, http,
+        listOf(File(app.filesDir, "skills"))
     )
     private val llm = LlmRouter(store)
     private val mcp = McpManager(http, store)
     private val perms = PermissionManager(store)
+    private val skills = SkillManager(
+        File(app.filesDir, "skills"),
+        { listOf(File(tools.root, ".agadex/skills"), File(tools.root, ".claude/skills")) },
+        http
+    )
     private val sessions = SessionStore(File(app.filesDir, "sessions"))
     private val history = JSONArray()
     private var sessionId = UUID.randomUUID().toString().take(8)
@@ -87,6 +95,10 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
     private val _ctx = MutableStateFlow(0)
     val ctx: StateFlow<Int> = _ctx
     private val _total = MutableStateFlow(Usage())
+    private val _skillNames = MutableStateFlow<List<String>>(emptyList())
+    val skillNames: StateFlow<List<String>> = _skillNames
+    private val _skillEditor = MutableStateFlow<SkillDraft?>(null)
+    val skillEditor: StateFlow<SkillDraft?> = _skillEditor
     private val _providerLabel = MutableStateFlow("")
     val providerLabel: StateFlow<String> = _providerLabel
     private val _showSettings = MutableStateFlow(false)
@@ -111,12 +123,13 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private val agent = Agent(llm, tools, mcp, perms, ui, store) { buildSystem() }
+    private val agent = Agent(llm, tools, mcp, perms, ui, store, skills) { buildSystem() }
 
     init {
         perms.onChange = { _mode.value = it }
         refreshLabel()
-        add(Kind.SYSTEM, "✻ Agadex Code v0.3\nWorkspace: ${tools.root.path}\nKetik /help untuk bantuan.")
+        refreshSkills()
+        add(Kind.SYSTEM, "✻ Agadex Code v0.4\nWorkspace: ${tools.root.path}\nKetik /help untuk bantuan.")
         if (!ready()) add(Kind.SYSTEM, "Provider aktif: ${store.provider.label}. Belum ada API key — ketuk ⚙ di header atau /key <apikey>. /provider untuk ganti penyedia.")
     }
 
@@ -148,6 +161,12 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
             .append("\nPermission mode: ${perms.mode.label}")
             .append("\nUnderlying model: ${store.model} (provider: ${store.provider.label})")
         memory().takeIf { it.isNotBlank() }?.let { sb.append("\n\n# Memory (AGADEX.md / CLAUDE.md)\n").append(it) }
+        val auto = skills.list().filter { it.auto }
+        if (auto.isNotEmpty()) {
+            sb.append("\n\n# Available skills\nCall the `skill` tool with a skill name to load its full instructions " +
+                "when the user's request matches. The user can also invoke skills directly with /<name>.\n")
+            auto.take(40).forEach { sb.append("- ${it.name}: ${it.description.take(200)}\n") }
+        }
         if (perms.mode == Mode.PLAN) sb.append(PLAN_NOTE)
         return JSONArray().put(
             JSONObject().put("type", "text").put("text", sb.toString())
@@ -192,6 +211,7 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
             } finally {
                 _busy.value = false
                 persist()
+                refreshSkills()
                 viewModelScope.launch { delay(1500); if (!_busy.value) stopKeepAlive() }
             }
         }
@@ -207,17 +227,18 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
         if (text.isEmpty() || _busy.value) return
         when {
             text.startsWith("/") -> command(text)
+            text == "!skill" || text.startsWith("!skill ") -> installSkill(text.drop(6).trim())
             text.startsWith("!") -> bashDirect(text.drop(1).trim())
             text.startsWith("#") -> addMemory(text.drop(1).trim())
             else -> prompt(text, text)
         }
     }
 
-    private fun prompt(display: String, body: String) {
+    private fun prompt(display: String, body: String, mentions: Boolean = true) {
         if (!ready()) { add(Kind.ERROR, "Lengkapi pengaturan provider dulu: ketuk ⚙ atau /key <apikey>"); return }
         add(Kind.USER, display)
         if (title.isEmpty()) title = display.take(60)
-        val expanded = expandMentions(body)
+        val expanded = if (mentions) expandMentions(body) else body
         launchAgent {
             mcp.refresh().forEach { add(Kind.ERROR, it) }
             history.put(userMsg(expanded))
@@ -353,9 +374,14 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
             "/pwd" -> add(Kind.SYSTEM, tools.root.path)
             "/ls" -> add(Kind.SYSTEM, tools.root.listFiles().orEmpty().sortedBy { it.name }
                 .joinToString("\n") { it.name + if (it.isDirectory) "/" else "" }.ifEmpty { "(kosong)" })
+            "/skills" -> listSkills()
+            "/skill" -> skillCommand(arg)
             else -> {
-                val f = customCommand(cmd.removePrefix("/"))
-                if (f == null) add(Kind.ERROR, "Perintah tidak dikenal. /help")
+                val nm = cmd.removePrefix("/")
+                val sk = skills.find(nm)
+                val f = if (sk == null) customCommand(nm) else null
+                if (sk != null) prompt(text, skills.render(sk, arg), mentions = false)
+                else if (f == null) add(Kind.ERROR, "Perintah atau skill tidak dikenal. /help, /skills")
                 else {
                     var body = f.readText()
                     if (body.startsWith("---")) body = body.substringAfter("---", "").substringAfter("---", body).trim()
@@ -419,6 +445,80 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------- skills ----------
+    private fun refreshSkills() { _skillNames.value = skills.list().map { it.name } }
+
+    fun closeSkillEditor() { _skillEditor.value = null }
+
+    fun saveSkill(name: String, description: String, body: String) {
+        try {
+            val s = skills.save(name, description, body)
+            refreshSkills(); _skillEditor.value = null
+            add(Kind.SYSTEM, "Skill disimpan: /${s.name}")
+        } catch (e: Exception) {
+            add(Kind.ERROR, e.message ?: "Gagal menyimpan skill")
+        }
+    }
+
+    private fun listSkills() {
+        val l = skills.list()
+        add(Kind.SYSTEM, if (l.isEmpty())
+            "Belum ada skill.\n/skill new — buat skill\n!skill <url-repo> — pasang dari GitHub\n/skill import <path> — impor dari workspace"
+        else l.joinToString("\n") { "/${it.name}  " + (if (it.userLevel) "" else "[proyek] ") + "— " + it.description.take(90) } +
+            "\n\n/skill new | edit | show | remove | import | install")
+    }
+
+    private fun skillCommand(arg: String) {
+        val a = arg.split(Regex("\\s+"), limit = 2)
+        val rest = a.getOrNull(1)?.trim().orEmpty()
+        when (a.firstOrNull().orEmpty()) {
+            "new" -> _skillEditor.value = SkillDraft("", "", "", true)
+            "edit" -> {
+                val s = skills.find(rest)?.takeIf { it.userLevel }
+                if (s == null) add(Kind.ERROR, "Skill pribadi '$rest' tidak ditemukan")
+                else _skillEditor.value = SkillDraft(s.name, s.description, s.body, false)
+            }
+            "show" -> {
+                val s = skills.find(rest)
+                if (s == null) add(Kind.ERROR, "Skill '$rest' tidak ditemukan")
+                else add(Kind.SYSTEM, "/${s.name} — ${s.description}\n${s.dir.path}\n\n${s.body.take(3000)}")
+            }
+            "remove", "rm" -> {
+                add(Kind.SYSTEM, if (skills.remove(rest)) "Skill dihapus." else "Skill pribadi '$rest' tidak ditemukan.")
+                refreshSkills()
+            }
+            "import" -> try {
+                val s = skills.importPath(tools.resolve(rest))
+                refreshSkills(); add(Kind.SYSTEM, "Skill diimpor: /${s.name}")
+            } catch (e: Exception) { add(Kind.ERROR, e.message ?: "Gagal impor") }
+            "install" -> installSkill(rest)
+            else -> listSkills()
+        }
+    }
+
+    private fun installSkill(url: String) {
+        if (url.isBlank()) {
+            add(Kind.SYSTEM, "Pemakaian: !skill <url>\n  !skill https://github.com/owner/repo\n" +
+                "  !skill https://github.com/owner/repo/tree/main/skills/nama\n  !skill https://.../SKILL.md  atau  .zip")
+            return
+        }
+        _busy.value = true
+        job = viewModelScope.launch {
+            try {
+                add(Kind.TOOL, "skill install(${url.take(120)})")
+                val res = skills.installFromUrl(url.split(Regex("\\s+")).first()) { add(Kind.RESULT, it) }
+                refreshSkills()
+                add(Kind.SYSTEM, "Terpasang ${res.size} skill: " + res.joinToString(" ") { "/${it.name}" } +
+                    "\nSkill dari sumber luar memuat instruksi untuk agent. Periksa dengan /skill show <nama>; " +
+                    "izin edit/bash tetap diminta sesuai mode.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                add(Kind.ERROR, "Gagal memasang skill: ${e.message}")
+            } finally { _busy.value = false }
+        }
+    }
+
     // ---------- provider ----------
     private fun ready(): Boolean {
         val c = store.config()
@@ -452,6 +552,7 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
             "/permissions    lihat/hapus aturan allow\n/memory  /init   AGADEX.md (atau ketik: # catatan)\n" +
             "/compact [hint] padatkan konteks\n/cost  /context  pemakaian token\n/clear  /resume [n]  /export\n" +
             "/mcp [add|remove|reconnect]\n/todos  /status  /workspace  /pwd  /ls\n" +
+            "/skills  /skill new|edit|show|remove|import  /<nama-skill> [argumen]\n!skill <url>   pasang skill dari repo GitHub/.zip/SKILL.md\n" +
             "!perintah       jalankan shell langsung\n@path         sisipkan isi file ke prompt"
     }
 }

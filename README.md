@@ -1,4 +1,4 @@
-# Agadex Code (Android Native) — v0.3
+# Agadex Code (Android Native) — v0.4
 
 Agent coding bergaya terminal, native Kotlin + Jetpack Compose. Memakai Anthropic Messages API (streaming)
 dan menjalankan tool di workspace sandbox aplikasi.
@@ -26,6 +26,12 @@ Android Studio (JDK 17) → Open → Run. Minimal Android 8.0 (API 26).
 - `@path` sisipkan file, `!cmd` shell langsung
 - MCP client (Streamable HTTP): `/mcp add <nama> <url> [token]`
 - Foreground service agar agent tidak mati saat layar off
+- **Skills**: folder berisi `SKILL.md` (frontmatter `name`/`description` + instruksi) dan file pendukung.
+  - Buat sendiri: `/skill new` (editor), `/skill edit|show|remove <nama>`, atau `/skill import <path-workspace>`
+  - Dari repo: `!skill https://github.com/owner/repo` (juga `/tree/<branch>/<subfolder>`, link `.zip`, atau link `SKILL.md`)
+  - Pakai: `/<nama> [argumen]` (`$ARGUMENTS` diganti argumen). Agent juga bisa memuat skill sendiri lewat tool `skill`
+    berdasarkan deskripsinya (matikan dengan `disable-model-invocation: true` di frontmatter)
+  - Lokasi: pribadi `filesDir/skills`, proyek `<workspace>/.agadex/skills` dan `.claude/skills`
 - **Multi-provider**: Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, Groq, Mistral, dan Custom
   (server OpenAI-compatible, mis. Ollama/LM Studio di jaringan lokal). Ketuk ⚙ di header atau pakai
   `/provider`, `/key [provider] <apikey>`, `/model`, `/models`, `/baseurl`. Provider bisa diganti di tengah sesi.

@@ -56,6 +56,8 @@ fun TerminalApp(vm: TerminalViewModel = viewModel()) {
     val ctx by vm.ctx.collectAsStateWithLifecycle()
     val pLabel by vm.providerLabel.collectAsStateWithLifecycle()
     val showSettings by vm.showSettings.collectAsStateWithLifecycle()
+    val skillNames by vm.skillNames.collectAsStateWithLifecycle()
+    val skillEditor by vm.skillEditor.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -85,8 +87,22 @@ fun TerminalApp(vm: TerminalViewModel = viewModel()) {
             }
             if (todos.isNotEmpty()) TodoPanel(todos)
             HorizontalDivider(color = Dim.copy(alpha = 0.4f))
-            Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (input.startsWith("/") && !input.contains(' ')) {
+                val q = input.drop(1).lowercase()
+                val m = skillNames.filter { it.startsWith(q) }.take(12)
+                if (m.isNotEmpty()) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 2.dp)) {
+                        m.forEach { n -> Chip("/$n") { input = "/$n " } }
+                    }
+                }
+            }
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Chip(if (busy) "■ Stop" else "/help") { if (busy) vm.cancel() else vm.submit("/help") }
+                Chip("/skills") { vm.submit("/skills") }
+                Chip("+ skill") { vm.submit("/skill new") }
                 Chip("/compact") { vm.submit("/compact") }
                 Chip("/clear") { vm.submit("/clear") }
                 Chip("/resume") { vm.submit("/resume") }
@@ -113,6 +129,7 @@ fun TerminalApp(vm: TerminalViewModel = viewModel()) {
         }
 
         if (showSettings) SettingsDialog(vm)
+        skillEditor?.let { SkillEditorDialog(it, vm) }
 
         approval?.let { a ->
             AlertDialog(
@@ -180,6 +197,37 @@ private fun SettingsDialog(vm: TerminalViewModel) {
         },
         confirmButton = { TextButton(onClick = { vm.saveSettings(sel, key, model, base) }) { Text("Simpan") } },
         dismissButton = { TextButton(onClick = { vm.openSettings(false) }) { Text("Batal") } }
+    )
+}
+
+@Composable
+private fun SkillEditorDialog(draft: SkillDraft, vm: TerminalViewModel) {
+    var name by remember { mutableStateOf(draft.name) }
+    var desc by remember { mutableStateOf(draft.description) }
+    var body by remember { mutableStateOf(draft.body) }
+    AlertDialog(
+        onDismissRequest = { vm.closeSkillEditor() },
+        title = { Text(if (draft.isNew) "Skill baru" else "Edit skill", fontFamily = Mono, fontSize = 16.sp) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it }, singleLine = true, enabled = draft.isNew,
+                    label = { Text("Nama (dipanggil dengan /nama)") }, modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = desc, onValueChange = { desc = it }, maxLines = 3,
+                    label = { Text("Deskripsi: kapan skill ini dipakai") }, modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = body, onValueChange = { body = it }, minLines = 6, maxLines = 12,
+                    label = { Text("Instruksi (boleh memakai \$ARGUMENTS)") }, modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { vm.saveSkill(name, desc, body) }) { Text("Simpan") } },
+        dismissButton = { TextButton(onClick = { vm.closeSkillEditor() }) { Text("Batal") } }
     )
 }
 

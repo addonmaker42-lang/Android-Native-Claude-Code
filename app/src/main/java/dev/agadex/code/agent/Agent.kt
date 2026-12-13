@@ -11,6 +11,7 @@ class Agent(
     private val perms: PermissionManager,
     private val ui: AgentUi,
     private val store: SecureStore,
+    private val skills: SkillManager,
     private val systemProvider: () -> JSONArray
 ) {
     var lastContext = 0
@@ -31,6 +32,7 @@ class Agent(
         }
         if (!readOnly) {
             mcp.definitions().forEach { out.put(it) }
+            if (skills.list().any { it.auto }) out.put(tools.skillDef)
             if (depth == 0) {
                 out.put(tools.taskDef)
                 if (perms.mode == Mode.PLAN) out.put(tools.exitPlanDef)
@@ -80,10 +82,19 @@ class Agent(
             name == "todo_write" -> todo(input)
             name == "task" -> subagent(input, depth)
             name == "exit_plan_mode" -> exitPlan(input)
+            name == "skill" -> skillTool(input)
             else -> generic(name, input)
         }
         ui.toolResult(depth, result.first)
         return result
+    }
+
+    private fun skillTool(input: JSONObject): Pair<String, Boolean> {
+        val n = input.optString("name").removePrefix("/")
+        val all = skills.list().filter { it.auto }
+        val s = all.firstOrNull { it.name == SkillManager.normalizeName(n) }
+        if (s == null) return ("Error: skill '$n' tidak ditemukan. Tersedia: " + all.joinToString { it.name }) to true
+        return skills.render(s, input.optString("args")) to false
     }
 
     private fun todo(input: JSONObject): Pair<String, Boolean> {

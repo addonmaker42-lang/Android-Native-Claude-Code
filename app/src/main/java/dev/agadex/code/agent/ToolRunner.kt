@@ -13,7 +13,9 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /** Tool bawaan. Semua akses file dikurung di dalam workspace. */
-class ToolRunner(initialRoot: File, private val http: OkHttpClient) {
+class ToolRunner(initialRoot: File, private val http: OkHttpClient, readRoots: List<File> = emptyList()) {
+    private val extraRead: List<File> = readRoots.map { it.apply { mkdirs() }.canonicalFile }
+
     var root: File = initialRoot.apply { mkdirs() }.canonicalFile
         private set
 
@@ -92,16 +94,23 @@ class ToolRunner(initialRoot: File, private val http: OkHttpClient) {
             .put("prompt", p("string", "Detailed instructions; say exactly what to report back")),
         listOf("description", "prompt"))
 
+    val skillDef: JSONObject = def("skill",
+        "Load the full instructions of a skill by name. Use it when the user's request matches a skill " +
+            "listed under 'Available skills' in the system prompt. Then follow the returned instructions.",
+        JSONObject().put("name", p("string", "Skill name"))
+            .put("args", p("string", "Optional arguments for the skill")), listOf("name"))
+
     val exitPlanDef: JSONObject = def("exit_plan_mode",
         "In plan mode only: present your finished plan to the user for approval.",
         JSONObject().put("plan", p("string", "The plan in markdown")), listOf("plan"))
 
-    fun resolve(path: String): File {
+    /** Tulis hanya di workspace; baca juga boleh di direktori skill. */
+    fun resolve(path: String, forWrite: Boolean = false): File {
         val f = (if (path.startsWith("/")) File(path) else File(root, path)).canonicalFile
-        require(f.path == root.path || f.path.startsWith(root.path + File.separator)) {
-            "Path di luar workspace ditolak: $path"
-        }
-        return f
+        fun within(b: File) = f.path == b.path || f.path.startsWith(b.path + File.separator)
+        if (within(root)) return f
+        if (!forWrite && extraRead.any { within(it) }) return f
+        throw IllegalArgumentException("Path di luar workspace ditolak: $path")
     }
 
     fun describe(name: String, i: JSONObject): String = when (name) {
@@ -110,6 +119,7 @@ class ToolRunner(initialRoot: File, private val http: OkHttpClient) {
         "glob", "grep" -> i.optString("pattern")
         "web_fetch" -> i.optString("url")
         "task" -> i.optString("description")
+        "skill" -> i.optString("name")
         "todo_write" -> "${i.optJSONArray("todos")?.length() ?: 0} item"
         "exit_plan_mode" -> "rencana"
         "list_dir" -> i.optString("path", ".")
@@ -131,14 +141,14 @@ class ToolRunner(initialRoot: File, private val http: OkHttpClient) {
             when (name) {
                 "read_file" -> readFile(input)
                 "write_file" -> {
-                    val f = resolve(input.getString("path"))
+                    val f = resolve(input.getString("path"), forWrite = true)
                     f.parentFile?.mkdirs()
                     val c = input.getString("content")
                     f.writeText(c)
                     "Menulis ${c.length} karakter ke ${rel(f)}"
                 }
                 "edit_file" -> {
-                    val f = resolve(input.getString("path"))
+                    val f = resolve(input.getString("path"), forWrite = true)
                     require(f.isFile) { "File tidak ditemukan" }
                     f.writeText(applyEdit(f.readText(), input.getString("old_string"),
                         input.getString("new_string"), input.optBoolean("replace_all", false)))
@@ -195,7 +205,7 @@ class ToolRunner(initialRoot: File, private val http: OkHttpClient) {
     }
 
     private fun multiEdit(i: JSONObject): String {
-        val f = resolve(i.getString("path"))
+        val f = resolve(i.getString("path"), forWrite = true)
         require(f.isFile) { "File tidak ditemukan" }
         var text = f.readText()
         val edits = i.getJSONArray("edits")
@@ -260,7 +270,7 @@ class ToolRunner(initialRoot: File, private val http: OkHttpClient) {
 
     private fun webFetch(url: String): String {
         require(url.startsWith("http://") || url.startsWith("https://")) { "URL harus http(s)" }
-        val req = Request.Builder().url(url).header("User-Agent", "AgadexCode/0.3").build()
+        val req = Request.Builder().url(url).header("User-Agent", "AgadexCode/0.4").build()
         http.newCall(req).execute().use { r ->
             val ct = r.header("Content-Type") ?: ""
             var t = r.peekBody(2_000_000).string()
