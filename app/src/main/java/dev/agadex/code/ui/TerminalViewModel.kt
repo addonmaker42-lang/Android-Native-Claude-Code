@@ -1,4 +1,4 @@
-package dev.claudecode.android.ui
+package dev.agadex.code.ui
 
 import android.app.Application
 import android.content.Intent
@@ -6,8 +6,8 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import dev.claudecode.android.KeepAliveService
-import dev.claudecode.android.agent.*
+import dev.agadex.code.KeepAliveService
+import dev.agadex.code.agent.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -28,9 +28,11 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+data class ProviderForm(val hasKey: Boolean, val model: String, val baseUrl: String)
+
 class Approval(val req: PermissionRequest, val answer: CompletableDeferred<Decision>)
 
-private const val BASE_PROMPT = """You are Claude Code, an interactive coding agent running natively inside an Android app (terminal-style UI).
+private const val BASE_PROMPT = """You are Agadex Code, an interactive coding agent running natively inside an Android app (terminal-style UI).
 You help the user with software engineering tasks inside a sandboxed workspace directory on their phone.
 
 # Tools
@@ -43,7 +45,7 @@ todo_write, task (read-only research subagent), plus any MCP tools.
 - For multi-step work, keep a todo list with todo_write and mark items completed as you go.
 - Use task for broad exploration so the main context stays small.
 - Never create files the user did not ask for. Never invent file contents or command output.
-- Follow conventions you find in the codebase and in CLAUDE.md.
+- Follow conventions you find in the codebase and in AGADEX.md / CLAUDE.md.
 - If a tool call is denied, do not retry the same call; ask or adapt.
 - Reply in the same language the user writes in."""
 
@@ -62,7 +64,7 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
     private val tools = ToolRunner(
         if (store.externalWorkspace) externalRoot() ?: internalRoot else internalRoot, http
     )
-    private val client = AnthropicClient()
+    private val llm = LlmRouter(store)
     private val mcp = McpManager(http, store)
     private val perms = PermissionManager(store)
     private val sessions = SessionStore(File(app.filesDir, "sessions"))
@@ -85,6 +87,10 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
     private val _ctx = MutableStateFlow(0)
     val ctx: StateFlow<Int> = _ctx
     private val _total = MutableStateFlow(Usage())
+    private val _providerLabel = MutableStateFlow("")
+    val providerLabel: StateFlow<String> = _providerLabel
+    private val _showSettings = MutableStateFlow(false)
+    val showSettings: StateFlow<Boolean> = _showSettings
 
     private val ui = object : AgentUi {
         override fun assistantStart(): Long = add(Kind.ASSISTANT, "")
@@ -105,12 +111,13 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private val agent = Agent(client, tools, mcp, perms, ui, store) { buildSystem() }
+    private val agent = Agent(llm, tools, mcp, perms, ui, store) { buildSystem() }
 
     init {
         perms.onChange = { _mode.value = it }
-        add(Kind.SYSTEM, "✻ Claude Code untuk Android v0.2\nWorkspace: ${tools.root.path}\nKetik /help untuk bantuan.")
-        if (store.apiKey.isEmpty()) add(Kind.SYSTEM, "Belum ada API key. Jalankan: /key sk-ant-...")
+        refreshLabel()
+        add(Kind.SYSTEM, "✻ Agadex Code v0.3\nWorkspace: ${tools.root.path}\nKetik /help untuk bantuan.")
+        if (!ready()) add(Kind.SYSTEM, "Provider aktif: ${store.provider.label}. Belum ada API key — ketuk ⚙ di header atau /key <apikey>. /provider untuk ganti penyedia.")
     }
 
     // ---------- helpers ----------
@@ -127,8 +134,10 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun memory(): String {
         val parts = mutableListOf<String>()
-        File(app.filesDir, "CLAUDE.md").takeIf { it.isFile }?.let { parts.add("## Pengguna\n" + it.readText()) }
-        File(tools.root, "CLAUDE.md").takeIf { it.isFile }?.let { parts.add("## Proyek\n" + it.readText()) }
+        for (n in listOf("AGADEX.md", "CLAUDE.md")) {
+            File(app.filesDir, n).takeIf { it.isFile }?.let { parts.add("## Pengguna ($n)\n" + it.readText()) }
+            File(tools.root, n).takeIf { it.isFile }?.let { parts.add("## Proyek ($n)\n" + it.readText()) }
+        }
         return parts.joinToString("\n\n").take(20_000)
     }
 
@@ -137,7 +146,8 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
         sb.append("\n\n# Environment\nWorkspace: ${tools.root.path}\nDate: ${LocalDate.now()}")
             .append("\nPlatform: Android ${Build.VERSION.RELEASE} (${Build.MODEL})")
             .append("\nPermission mode: ${perms.mode.label}")
-        memory().takeIf { it.isNotBlank() }?.let { sb.append("\n\n# Memory (CLAUDE.md)\n").append(it) }
+            .append("\nUnderlying model: ${store.model} (provider: ${store.provider.label})")
+        memory().takeIf { it.isNotBlank() }?.let { sb.append("\n\n# Memory (AGADEX.md / CLAUDE.md)\n").append(it) }
         if (perms.mode == Mode.PLAN) sb.append(PLAN_NOTE)
         return JSONArray().put(
             JSONObject().put("type", "text").put("text", sb.toString())
@@ -204,7 +214,7 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun prompt(display: String, body: String) {
-        if (store.apiKey.isEmpty()) { add(Kind.ERROR, "Set API key dulu: /key sk-ant-..."); return }
+        if (!ready()) { add(Kind.ERROR, "Lengkapi pengaturan provider dulu: ketuk ⚙ atau /key <apikey>"); return }
         add(Kind.USER, display)
         if (title.isEmpty()) title = display.take(60)
         val expanded = expandMentions(body)
@@ -238,16 +248,16 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun addMemory(note: String) {
         if (note.isEmpty()) return
-        File(tools.root, "CLAUDE.md").appendText("- $note\n")
-        add(Kind.SYSTEM, "Ditambahkan ke CLAUDE.md: $note")
+        File(tools.root, "AGADEX.md").appendText("- $note\n")
+        add(Kind.SYSTEM, "Ditambahkan ke AGADEX.md: $note")
     }
 
     private fun customCommand(name: String): File? =
-        listOf(File(tools.root, ".claude/commands/$name.md"), File(app.filesDir, "commands/$name.md"))
+        listOf(File(tools.root, ".agadex/commands/$name.md"), File(tools.root, ".claude/commands/$name.md"), File(app.filesDir, "commands/$name.md"))
             .firstOrNull { it.isFile }
 
     private fun customCommandNames(): List<String> =
-        listOf(File(tools.root, ".claude/commands"), File(app.filesDir, "commands"))
+        listOf(File(tools.root, ".agadex/commands"), File(tools.root, ".claude/commands"), File(app.filesDir, "commands"))
             .flatMap { d -> d.listFiles { f -> f.extension == "md" }.orEmpty().map { it.nameWithoutExtension } }.sorted()
 
     private fun fmt(ms: Long) = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(ms))
@@ -259,11 +269,47 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
         when (cmd) {
             "/help" -> add(Kind.SYSTEM, HELP + customCommandNames().let {
                 if (it.isEmpty()) "" else "\nCustom: " + it.joinToString(" ") { n -> "/$n" } })
-            "/key" -> if (arg.isEmpty()) add(Kind.ERROR, "Pemakaian: /key sk-ant-...")
-                else { store.apiKey = arg; add(Kind.SYSTEM, "API key tersimpan (terenkripsi).") }
+            "/key" -> {
+                val a = arg.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val p = if (a.size >= 2) Provider.parse(a[0]) else null
+                val k = if (p != null) a.drop(1).joinToString("") else arg
+                if (k.isEmpty()) add(Kind.ERROR, "Pemakaian: /key <apikey>  atau  /key <provider> <apikey>")
+                else {
+                    val t = p ?: store.provider
+                    store.setKey(t, k); refreshLabel()
+                    add(Kind.SYSTEM, "API key ${t.label} tersimpan (terenkripsi).")
+                }
+            }
+            "/provider" -> {
+                val p = Provider.parse(arg)
+                if (p == null) {
+                    val list = Provider.entries.joinToString("\n") {
+                        (if (it == store.provider) "* " else "  ") + it.id.padEnd(11) +
+                            (if (store.keyFor(it).isNotEmpty()) "[key ok]  " else "[no key]  ") + store.modelFor(it)
+                    }
+                    add(Kind.SYSTEM, list + "\n/provider <id> ganti | /key <provider> <apikey> | /baseurl <url> | /models")
+                } else {
+                    store.provider = p; refreshLabel()
+                    add(Kind.SYSTEM, "Provider: ${p.label} · ${store.model}" + if (ready()) "" else "\nLengkapi API key/model/base URL (ketuk ⚙).")
+                }
+            }
+            "/baseurl" -> if (arg.isEmpty()) add(Kind.SYSTEM, "Base URL ${store.provider.id}: ${store.baseUrlFor(store.provider).ifEmpty { "(kosong)" }}")
+                else { store.setBaseUrl(store.provider, arg); add(Kind.SYSTEM, "Base URL diset: $arg") }
             "/model" -> if (arg.isEmpty())
-                add(Kind.SYSTEM, "Model: ${store.model}\nContoh: claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5")
-                else { store.model = arg; add(Kind.SYSTEM, "Model diganti ke $arg") }
+                add(Kind.SYSTEM, "Provider: ${store.provider.label}\nModel: ${store.model.ifEmpty { "(kosong)" }}\n/models untuk daftar dari provider, /model <id> untuk ganti")
+                else { store.model = arg; refreshLabel(); add(Kind.SYSTEM, "Model diganti ke $arg") }
+            "/models" -> {
+                _busy.value = true
+                job = viewModelScope.launch {
+                    try {
+                        val ids = llm.listModels()
+                        add(Kind.SYSTEM, if (ids.isEmpty()) "(tidak ada model)" else ids.take(60).joinToString("\n") + "\n/model <id> untuk memilih")
+                    } catch (e: Exception) {
+                        add(Kind.ERROR, "Gagal mengambil daftar model: ${e.message}")
+                    } finally { _busy.value = false }
+                }
+            }
+            "/settings" -> _showSettings.value = true
             "/mode" -> {
                 val m = Mode.parse(arg)
                 if (m == null) add(Kind.SYSTEM, "Mode: ${perms.mode.label}\nPilihan: default, acceptEdits, plan, bypass")
@@ -274,10 +320,10 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
                     (perms.rules().sorted().joinToString("\n") { "  $it" }.ifEmpty { "  (kosong)" }) + "\n/permissions clear untuk menghapus")
             "/memory" -> {
                 val m = memory()
-                add(Kind.SYSTEM, if (m.isBlank()) "CLAUDE.md kosong. Tambah catatan dengan: # catatan   atau /init" else m)
+                add(Kind.SYSTEM, if (m.isBlank()) "AGADEX.md kosong. Tambah catatan dengan: # catatan   atau /init" else m)
             }
             "/init" -> prompt("/init",
-                "Analyze this workspace and create a concise CLAUDE.md at its root: project overview, how to build/run/test, " +
+                "Analyze this workspace and create a concise AGADEX.md at its root: project overview, how to build/run/test, " +
                     "code style and conventions, and key directories. If the workspace is empty, say so and create a minimal template instead.")
             "/compact" -> {
                 if (history.length() < 2) add(Kind.SYSTEM, "Belum ada percakapan untuk dipadatkan.")
@@ -300,7 +346,7 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
             }
             "/mcp" -> mcpCommand(arg)
             "/todos" -> add(Kind.SYSTEM, _todos.value.joinToString("\n") { "${it.status}: ${it.content}" }.ifEmpty { "(tidak ada todo)" })
-            "/status" -> add(Kind.SYSTEM, "Model: ${store.model}\nMode: ${perms.mode.label}\nWorkspace: ${tools.root.path}\n" +
+            "/status" -> add(Kind.SYSTEM, "Provider: ${store.provider.label}\nModel: ${store.model}\nMode: ${perms.mode.label}\nWorkspace: ${tools.root.path}\n" +
                 "API key: ${if (store.apiKey.isEmpty()) "belum diset" else "tersimpan"}\nMCP: ${mcp.servers().size} server\n" +
                 "Aturan allow: ${perms.rules().size}\nSesi: $sessionId\nKonteks: ${_ctx.value} token")
             "/workspace" -> workspaceCommand(arg)
@@ -373,10 +419,37 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------- provider ----------
+    private fun ready(): Boolean {
+        val c = store.config()
+        return (c.key.isNotEmpty() || c.provider == Provider.CUSTOM) && c.baseUrl.isNotEmpty() && c.model.isNotEmpty()
+    }
+
+    private fun refreshLabel() {
+        _providerLabel.value = "${store.provider.id} · ${store.model.ifEmpty { "?" }}"
+    }
+
+    fun activeProvider(): Provider = store.provider
+    fun providerForm(p: Provider) = ProviderForm(store.keyFor(p).isNotEmpty(), store.modelFor(p), store.baseUrlFor(p))
+    fun openSettings(open: Boolean) { _showSettings.value = open }
+
+    fun saveSettings(p: Provider, key: String, model: String, baseUrl: String) {
+        store.provider = p
+        if (key.isNotBlank()) store.setKey(p, key.trim())
+        store.setModel(p, model.trim())
+        val b = baseUrl.trim()
+        store.setBaseUrl(p, if (b == p.baseUrl) "" else b)
+        refreshLabel()
+        _showSettings.value = false
+        add(Kind.SYSTEM, "Provider: ${p.label} · ${store.model.ifEmpty { "?" }}" +
+            if (ready()) "" else "\n(lengkapi API key/model/base URL)")
+    }
+
     companion object {
-        private const val HELP = "/key <apikey>   simpan API key\n/model [nama]   lihat/ganti model\n" +
+        private const val HELP = "/provider [id]  lihat/ganti penyedia (anthropic, openai, gemini, openrouter, deepseek, groq, mistral, custom)\n" +
+            "/key [provider] <apikey>  simpan API key\n/model [id]  /models  /baseurl <url>  /settings (atau ketuk ⚙)\n" +
             "/mode [m]       default | acceptEdits | plan | bypass (tap chip di atas untuk ganti)\n" +
-            "/permissions    lihat/hapus aturan allow\n/memory  /init   CLAUDE.md (atau ketik: # catatan)\n" +
+            "/permissions    lihat/hapus aturan allow\n/memory  /init   AGADEX.md (atau ketik: # catatan)\n" +
             "/compact [hint] padatkan konteks\n/cost  /context  pemakaian token\n/clear  /resume [n]  /export\n" +
             "/mcp [add|remove|reconnect]\n/todos  /status  /workspace  /pwd  /ls\n" +
             "!perintah       jalankan shell langsung\n@path         sisipkan isi file ke prompt"

@@ -1,4 +1,4 @@
-package dev.claudecode.android.agent
+package dev.agadex.code.agent
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -93,7 +93,7 @@ class McpManager(private val http: OkHttpClient, private val store: SecureStore)
         val c = Conn(s)
         rpc(c, "initialize", JSONObject().put("protocolVersion", "2025-03-26")
             .put("capabilities", JSONObject())
-            .put("clientInfo", JSONObject().put("name", "claude-code-android").put("version", "0.2.0")))
+            .put("clientInfo", JSONObject().put("name", "agadex-code").put("version", "0.3.0")))
         post(c, JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"), null)
         c.tools = rpc(c, "tools/list", JSONObject()).optJSONArray("tools") ?: JSONArray()
         c

@@ -5,14 +5,14 @@ plugins {
 }
 
 android {
-    namespace = "dev.claudecode.android"
+    namespace = "dev.agadex.code"
     compileSdk = 35
     defaultConfig {
-        applicationId = "dev.claudecode.android"
+        applicationId = "dev.agadex.code"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
     }
     buildTypes {
         release { isMinifyEnabled = false }

@@ -1,4 +1,4 @@
-package dev.claudecode.android
+package dev.agadex.code
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -18,7 +18,7 @@ class KeepAliveService : Service() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("agent", "Agent berjalan", NotificationManager.IMPORTANCE_LOW))
         val n = Notification.Builder(this, "agent")
-            .setContentTitle("Claude Code")
+            .setContentTitle("Agadex Code")
             .setContentText("Agent sedang bekerja…")
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setOngoing(true)

@@ -1,4 +1,4 @@
-package dev.claudecode.android.agent
+package dev.agadex.code.agent
 
 import org.json.JSONObject
 import java.net.URI

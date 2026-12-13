@@ -1,4 +1,4 @@
-package dev.claudecode.android.ui
+package dev.agadex.code.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,15 +20,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import dev.claudecode.android.agent.Decision
-import dev.claudecode.android.agent.Kind
-import dev.claudecode.android.agent.Line
-import dev.claudecode.android.agent.Mode
-import dev.claudecode.android.agent.Todo
+import dev.agadex.code.agent.Decision
+import dev.agadex.code.agent.Kind
+import dev.agadex.code.agent.Line
+import dev.agadex.code.agent.Mode
+import dev.agadex.code.agent.Provider
+import dev.agadex.code.agent.Todo
 
 private val Bg = Color(0xFF1A1A1A)
 private val Accent = Color(0xFFD97757)
@@ -51,6 +54,8 @@ fun TerminalApp(vm: TerminalViewModel = viewModel()) {
     val mode by vm.mode.collectAsStateWithLifecycle()
     val todos by vm.todos.collectAsStateWithLifecycle()
     val ctx by vm.ctx.collectAsStateWithLifecycle()
+    val pLabel by vm.providerLabel.collectAsStateWithLifecycle()
+    val showSettings by vm.showSettings.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -61,7 +66,7 @@ fun TerminalApp(vm: TerminalViewModel = viewModel()) {
             Modifier.fillMaxSize().background(Bg).statusBarsPadding().navigationBarsPadding().imePadding()
         ) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("✻ Claude Code", color = Accent, fontFamily = Mono, fontSize = 14.sp)
+                Text("✻ Agadex Code", color = Accent, fontFamily = Mono, fontSize = 14.sp)
                 Spacer(Modifier.weight(1f))
                 Text("ctx ${ctx / 1000}k", color = Dim, fontFamily = Mono, fontSize = 12.sp)
                 Spacer(Modifier.width(10.dp))
@@ -70,6 +75,10 @@ fun TerminalApp(vm: TerminalViewModel = viewModel()) {
                     modifier = Modifier.clickable { vm.cycleMode() }
                 )
             }
+            Text(
+                "⚙ $pLabel", color = Dim, fontFamily = Mono, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().clickable { vm.openSettings(true) }.padding(horizontal = 12.dp, vertical = 2.dp)
+            )
             HorizontalDivider(color = Dim.copy(alpha = 0.3f))
             LazyColumn(Modifier.weight(1f).padding(horizontal = 12.dp), state = listState) {
                 items(lines, key = { it.id }) { l -> LineView(l) }
@@ -103,6 +112,8 @@ fun TerminalApp(vm: TerminalViewModel = viewModel()) {
             }
         }
 
+        if (showSettings) SettingsDialog(vm)
+
         approval?.let { a ->
             AlertDialog(
                 onDismissRequest = { vm.respond(Decision.DENY) },
@@ -122,6 +133,54 @@ fun TerminalApp(vm: TerminalViewModel = viewModel()) {
             )
         }
     }
+}
+
+@Composable
+private fun SettingsDialog(vm: TerminalViewModel) {
+    var sel by remember { mutableStateOf(vm.activeProvider()) }
+    var key by remember { mutableStateOf("") }
+    var model by remember { mutableStateOf("") }
+    var base by remember { mutableStateOf("") }
+    var hasKey by remember { mutableStateOf(false) }
+    LaunchedEffect(sel) {
+        val f = vm.providerForm(sel)
+        model = f.model; base = f.baseUrl; hasKey = f.hasKey; key = ""
+    }
+    AlertDialog(
+        onDismissRequest = { vm.openSettings(false) },
+        title = { Text("Provider & API key", fontFamily = Mono, fontSize = 16.sp) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    Provider.entries.forEach { p ->
+                        FilterChip(
+                            selected = sel == p, onClick = { sel = p },
+                            label = { Text(p.id, fontFamily = Mono, fontSize = 12.sp) },
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = key, onValueChange = { key = it }, singleLine = true,
+                    label = { Text(if (hasKey) "API key (tersimpan; kosong = tetap)" else if (sel == Provider.CUSTOM) "API key (opsional)" else "API key") },
+                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = model, onValueChange = { model = it }, singleLine = true,
+                    label = { Text("Model") }, modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = base, onValueChange = { base = it }, singleLine = true,
+                    label = { Text("Base URL") }, modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { vm.saveSettings(sel, key, model, base) }) { Text("Simpan") } },
+        dismissButton = { TextButton(onClick = { vm.openSettings(false) }) { Text("Batal") } }
+    )
 }
 
 @Composable

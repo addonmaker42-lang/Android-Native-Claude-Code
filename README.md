@@ -1,4 +1,4 @@
-# Claude Code Android (Native) — v0.2
+# Agadex Code (Android Native) — v0.3
 
 Agent coding bergaya terminal, native Kotlin + Jetpack Compose. Memakai Anthropic Messages API (streaming)
 dan menjalankan tool di workspace sandbox aplikasi.
@@ -20,12 +20,15 @@ Android Studio (JDK 17) → Open → Run. Minimal Android 8.0 (API 26).
 - Tool: read_file, write_file, edit_file, multi_edit, list_dir, glob, grep, bash, web_fetch, todo_write, task (subagent), MCP
 - Mode izin: default / acceptEdits / plan / bypass (tap chip di header). Dialog: izinkan sekali / selalu / tolak
 - Plan mode + exit_plan_mode (persetujuan rencana)
-- CLAUDE.md (proyek + pengguna), `# catatan`, `/init`, `/memory`
+- AGADEX.md (juga membaca CLAUDE.md; proyek + pengguna), `# catatan`, `/init`, `/memory`
 - Sesi tersimpan: `/resume`, `/export`; `/compact` + auto-compact
-- Custom slash command: `.claude/commands/<nama>.md` (mendukung `$ARGUMENTS`)
+- Custom slash command: `.agadex/commands/<nama>.md` (atau `.claude/commands/`) (mendukung `$ARGUMENTS`)
 - `@path` sisipkan file, `!cmd` shell langsung
 - MCP client (Streamable HTTP): `/mcp add <nama> <url> [token]`
 - Foreground service agar agent tidak mati saat layar off
+- **Multi-provider**: Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, Groq, Mistral, dan Custom
+  (server OpenAI-compatible, mis. Ollama/LM Studio di jaringan lokal). Ketuk ⚙ di header atau pakai
+  `/provider`, `/key [provider] <apikey>`, `/model`, `/models`, `/baseurl`. Provider bisa diganti di tengah sesi.
 
 Ketik `/help` di aplikasi untuk daftar lengkap.
 

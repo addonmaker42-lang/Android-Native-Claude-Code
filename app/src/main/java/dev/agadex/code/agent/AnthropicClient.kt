@@ -1,4 +1,4 @@
-package dev.claudecode.android.agent
+package dev.agadex.code.agent
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,6 +26,7 @@ class AnthropicClient {
     class Result(val content: JSONArray, val stopReason: String?, val usage: Usage)
 
     suspend fun stream(
+        baseUrl: String,
         apiKey: String,
         model: String,
         system: JSONArray,
@@ -44,7 +45,7 @@ class AnthropicClient {
         if (toolChoiceNone) body.put("tool_choice", JSONObject().put("type", "none"))
         val payload = body.toString().toRequestBody("application/json".toMediaType())
         fun newRequest() = Request.Builder()
-            .url("https://api.anthropic.com/v1/messages")
+            .url(baseUrl.trimEnd('/') + "/v1/messages")
             .header("x-api-key", apiKey)
             .header("anthropic-version", "2023-06-01")
             .post(payload)

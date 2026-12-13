@@ -45,11 +45,12 @@ jobs:
       - name: Rename APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/ClaudeCodeAndroid-${GITHUB_REF_NAME//\//-}-debug.apk"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then VER="${GITHUB_REF_NAME#v}"; else VER="dev-${GITHUB_SHA::7}"; fi
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/AgadexCodeDebugVER${VER}.apk"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ClaudeCodeAndroid-debug-apk
+          name: AgadexCode-debug-apk
           path: dist/*.apk
           if-no-files-found: error
 
@@ -58,4 +59,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.apk
+          name: Agadex Code ${{ github.ref_name }}
           generate_release_notes: true

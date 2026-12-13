@@ -1,11 +1,11 @@
-package dev.claudecode.android.agent
+package dev.agadex.code.agent
 
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** Inti agent loop: stream -> tool_use -> izin -> eksekusi -> tool_result. Dipakai juga untuk subagent. */
 class Agent(
-    private val client: AnthropicClient,
+    private val llm: LlmRouter,
     private val tools: ToolRunner,
     private val mcp: McpManager,
     private val perms: PermissionManager,
@@ -14,7 +14,7 @@ class Agent(
     private val systemProvider: () -> JSONArray
 ) {
     var lastContext = 0
-    private val compactAt = 120_000
+    private val compactAt: Int get() = if (store.provider.anthropicApi) 120_000 else 90_000
 
     private fun textOf(content: JSONArray): String =
         (0 until content.length()).map { content.getJSONObject(it) }
@@ -47,8 +47,7 @@ class Agent(
             val show = depth == 0
             val id = if (show) ui.assistantStart() else -1L
             val sb = StringBuilder()
-            val res = client.stream(store.apiKey, store.model, systemProvider(), history,
-                definitions(depth, readOnly)) {
+            val res = llm.stream(systemProvider(), history, definitions(depth, readOnly)) {
                 sb.append(it)
                 if (show) ui.assistantText(id, sb.toString())
             }
@@ -153,8 +152,7 @@ class Agent(
         appendUserText(msgs, "Ringkas seluruh percakapan di atas agar pekerjaan bisa dilanjutkan: tujuan pengguna, " +
             "keputusan penting, file yang dibuat/diubah (path), status todo, dan langkah berikutnya. " +
             "Jangan memanggil tool. $hint")
-        val res = client.stream(store.apiKey, store.model, systemProvider(), msgs,
-            definitions(0, false), toolChoiceNone = true) { }
+        val res = llm.stream(systemProvider(), msgs, definitions(0, false), toolChoiceNone = true) { }
         ui.usage(res.usage, false)
         val summary = textOf(res.content)
         if (summary.isBlank()) { ui.notice("Compact gagal: ringkasan kosong."); return false }

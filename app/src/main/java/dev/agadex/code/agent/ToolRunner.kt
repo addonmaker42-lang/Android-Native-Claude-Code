@@ -1,4 +1,4 @@
-package dev.claudecode.android.agent
+package dev.agadex.code.agent
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -260,7 +260,7 @@ class ToolRunner(initialRoot: File, private val http: OkHttpClient) {
 
     private fun webFetch(url: String): String {
         require(url.startsWith("http://") || url.startsWith("https://")) { "URL harus http(s)" }
-        val req = Request.Builder().url(url).header("User-Agent", "ClaudeCodeAndroid/0.2").build()
+        val req = Request.Builder().url(url).header("User-Agent", "AgadexCode/0.3").build()
         http.newCall(req).execute().use { r ->
             val ct = r.header("Content-Type") ?: ""
             var t = r.peekBody(2_000_000).string()
