@@ -1,4 +1,4 @@
-# Agadex Code (Android Native) — v0.4
+# Agadex Code (Android Native) — v0.5
 
 Agent coding bergaya terminal, native Kotlin + Jetpack Compose. Memakai Anthropic Messages API (streaming)
 dan menjalankan tool di workspace sandbox aplikasi.
@@ -26,6 +26,12 @@ Android Studio (JDK 17) → Open → Run. Minimal Android 8.0 (API 26).
 - `@path` sisipkan file, `!cmd` shell langsung
 - MCP client (Streamable HTTP): `/mcp add <nama> <url> [token]`
 - Foreground service agar agent tidak mati saat layar off
+- **Effort** (`/effort` atau ketuk `◆ level` di header): low · medium · high · xhigh · ultra · ultracode+
+  - Memetakan ke: anggaran extended thinking (Anthropic) / `reasoning_effort` (provider lain), batas token keluaran,
+    batas giliran agent, arahan di system prompt, dan review otomatis (ultra: 1x, ultracode+: 2x setelah ada perubahan file/command).
+  - Model yang menolak parameter tersebut otomatis dijalankan dalam mode aman. Level tinggi memakai jauh lebih banyak token.
+- **Sembunyikan bash**: tombol `▾ bash` / `▸ bash (n)` (atau `/hidebash`) menyembunyikan panggilan bash dan hasilnya dari layar;
+  agent tetap melihat hasilnya dan dialog izin tetap muncul.
 - **Skills**: folder berisi `SKILL.md` (frontmatter `name`/`description` + instruksi) dan file pendukung.
   - Buat sendiri: `/skill new` (editor), `/skill edit|show|remove <nama>`, atau `/skill import <path-workspace>`
   - Dari repo: `!skill https://github.com/owner/repo` (juga `/tree/<branch>/<subfolder>`, link `.zip`, atau link `SKILL.md`)

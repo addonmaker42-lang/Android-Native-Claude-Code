@@ -35,6 +35,7 @@ class OpenAICompatClient {
         messages: JSONArray,
         tools: JSONArray,
         toolChoiceNone: Boolean,
+        reasoning: String?,
         onText: (String) -> Unit
     ): AnthropicClient.Result = withContext(Dispatchers.IO) {
         if (cfg.baseUrl.isBlank()) throw IOException("Base URL belum diset untuk ${cfg.provider.label}")
@@ -44,6 +45,10 @@ class OpenAICompatClient {
             .put("model", cfg.model)
             .put("stream", true)
             .put("messages", convertMessages(system, messages))
+        if (reasoning != null) {
+            if (cfg.provider == Provider.OPENROUTER) body.put("reasoning", JSONObject().put("effort", reasoning))
+            else body.put("reasoning_effort", reasoning)
+        }
         if (cfg.provider != Provider.CUSTOM) body.put("stream_options", JSONObject().put("include_usage", true))
         if (tools.length() > 0) {
             body.put("tools", convertTools(tools))
@@ -76,7 +81,13 @@ class OpenAICompatClient {
         }
 
         resp.use { r ->
-            if (!r.isSuccessful) throw IOException("HTTP ${r.code}: ${r.body?.string()?.take(500)}")
+            if (!r.isSuccessful) {
+                val eb = r.body?.string()?.take(800) ?: ""
+                if (r.code == 400 && reasoning != null && eb.lowercase().contains("reasoning")) {
+                    throw ParamRejected("HTTP 400: ${eb.take(300)}")
+                }
+                throw IOException("HTTP ${r.code}: ${eb.take(500)}")
+            }
             val source = r.body!!.source()
             val text = StringBuilder()
             val calls = sortedMapOf<Int, PendingCall>()

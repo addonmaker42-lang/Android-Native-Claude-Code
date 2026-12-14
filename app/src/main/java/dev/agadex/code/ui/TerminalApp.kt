@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.agadex.code.agent.Decision
+import dev.agadex.code.agent.Effort
 import dev.agadex.code.agent.Kind
 import dev.agadex.code.agent.Line
 import dev.agadex.code.agent.Mode
@@ -38,6 +39,15 @@ private val Accent = Color(0xFFD97757)
 private val Dim = Color(0xFF8A8A8A)
 private val Fg = Color(0xFFE6E6E6)
 private val Mono = FontFamily.Monospace
+
+private fun effortColor(e: Effort) = when (e) {
+    Effort.LOW -> Dim
+    Effort.MEDIUM -> Fg
+    Effort.HIGH -> Color(0xFF7FB7E6)
+    Effort.XHIGH -> Color(0xFF7FD68A)
+    Effort.ULTRA -> Color(0xFFE5C07B)
+    Effort.ULTRACODE -> Accent
+}
 
 private fun modeColor(m: Mode) = when (m) {
     Mode.DEFAULT -> Dim
@@ -57,11 +67,15 @@ fun TerminalApp(vm: TerminalViewModel = viewModel()) {
     val pLabel by vm.providerLabel.collectAsStateWithLifecycle()
     val showSettings by vm.showSettings.collectAsStateWithLifecycle()
     val skillNames by vm.skillNames.collectAsStateWithLifecycle()
+    val effort by vm.effort.collectAsStateWithLifecycle()
+    val hideBash by vm.hideBash.collectAsStateWithLifecycle()
     val skillEditor by vm.skillEditor.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(lines) { if (lines.isNotEmpty()) listState.scrollToItem(lines.lastIndex) }
+    val visible = remember(lines, hideBash) { if (hideBash) lines.filter { it.tag != "bash" } else lines }
+    val bashCount = remember(lines) { lines.count { it.tag == "bash" && it.kind == Kind.TOOL } }
+    LaunchedEffect(visible) { if (visible.isNotEmpty()) listState.scrollToItem(visible.lastIndex) }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Bg)) {
         Column(
@@ -77,13 +91,20 @@ fun TerminalApp(vm: TerminalViewModel = viewModel()) {
                     modifier = Modifier.clickable { vm.cycleMode() }
                 )
             }
-            Text(
-                "⚙ $pLabel", color = Dim, fontFamily = Mono, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().clickable { vm.openSettings(true) }.padding(horizontal = 12.dp, vertical = 2.dp)
-            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "⚙ $pLabel", color = Dim, fontFamily = Mono, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).clickable { vm.openSettings(true) }
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "◆ ${effort.label}", color = effortColor(effort), fontFamily = Mono, fontSize = 11.sp, maxLines = 1,
+                    modifier = Modifier.clickable { vm.cycleEffort() }
+                )
+            }
             HorizontalDivider(color = Dim.copy(alpha = 0.3f))
             LazyColumn(Modifier.weight(1f).padding(horizontal = 12.dp), state = listState) {
-                items(lines, key = { it.id }) { l -> LineView(l) }
+                items(visible, key = { it.id }) { l -> LineView(l) }
             }
             if (todos.isNotEmpty()) TodoPanel(todos)
             HorizontalDivider(color = Dim.copy(alpha = 0.4f))
@@ -101,6 +122,7 @@ fun TerminalApp(vm: TerminalViewModel = viewModel()) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Chip(if (busy) "■ Stop" else "/help") { if (busy) vm.cancel() else vm.submit("/help") }
+                Chip(if (hideBash) "▸ bash ($bashCount)" else "▾ bash") { vm.toggleHideBash() }
                 Chip("/skills") { vm.submit("/skills") }
                 Chip("+ skill") { vm.submit("/skill new") }
                 Chip("/compact") { vm.submit("/compact") }

@@ -9,25 +9,50 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/** Memilih klien sesuai provider aktif di pengaturan. */
+/** Memilih klien sesuai provider aktif dan menerapkan tingkat effort (dengan fallback aman). */
 class LlmRouter(private val store: SecureStore) {
     private val anthropic = AnthropicClient()
     private val openai = OpenAICompatClient()
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
 
+    /** Model yang menolak thinking/max_tokens besar, atau reasoning_effort. Diingat selama proses hidup. */
+    private val badThinking = HashSet<String>()
+    private val noReasoning = HashSet<String>()
+    var onNotice: ((String) -> Unit)? = null
+
     suspend fun stream(
         system: JSONArray,
         messages: JSONArray,
         tools: JSONArray,
         toolChoiceNone: Boolean = false,
+        effort: Effort? = null,
         onText: (String) -> Unit
     ): AnthropicClient.Result {
         val cfg = store.config()
-        return if (cfg.provider.anthropicApi) {
-            anthropic.stream(cfg.baseUrl, cfg.key, cfg.model, system, messages, tools, toolChoiceNone, onText)
-        } else {
-            openai.stream(cfg, system, messages, tools, toolChoiceNone, onText)
+        val eff = effort ?: store.effort
+        val key = "${cfg.provider.id}/${cfg.model}"
+        if (cfg.provider.anthropicApi) {
+            val safe = key in badThinking
+            val budget = if (safe) 0 else eff.thinkingBudget
+            val maxTok = if (safe) minOf(eff.maxTokens, 8192) else eff.maxTokens
+            return try {
+                anthropic.stream(cfg.baseUrl, cfg.key, cfg.model, maxTok, budget, system, messages, tools, toolChoiceNone, onText)
+            } catch (e: ParamRejected) {
+                if (budget == 0 && maxTok <= 8192) throw IOException(e.message)
+                badThinking.add(key)
+                onNotice?.invoke("Model ${cfg.model} menolak parameter effort (thinking/max_tokens). Memakai mode aman (tanpa thinking, 8k token).")
+                anthropic.stream(cfg.baseUrl, cfg.key, cfg.model, 8192, 0, system, messages, tools, toolChoiceNone, onText)
+            }
+        }
+        val reasoning = if (key in noReasoning) null else eff.reasoning
+        return try {
+            openai.stream(cfg, system, messages, tools, toolChoiceNone, reasoning, onText)
+        } catch (e: ParamRejected) {
+            if (reasoning == null) throw IOException(e.message)
+            noReasoning.add(key)
+            onNotice?.invoke("Model ${cfg.model} tidak mendukung reasoning_effort; dilanjutkan tanpa parameter itu.")
+            openai.stream(cfg, system, messages, tools, toolChoiceNone, null, onText)
         }
     }
 

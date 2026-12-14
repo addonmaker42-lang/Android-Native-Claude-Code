@@ -15,6 +15,9 @@ class Agent(
     private val systemProvider: () -> JSONArray
 ) {
     var lastContext = 0
+    private val REVIEW_PROMPT = "Before finishing, review your work: re-read every file you changed, run any checks that are " +
+        "possible here (build, tests, linters, syntax checks) and fix any problems you find. If everything is correct, " +
+        "reply with a short final summary and the verification results."
     private val compactAt: Int get() = if (store.provider.anthropicApi) 120_000 else 90_000
 
     private fun textOf(content: JSONArray): String =
@@ -41,15 +44,20 @@ class Agent(
         return out
     }
 
-    suspend fun run(history: JSONArray, depth: Int = 0, readOnly: Boolean = false, maxTurns: Int = 30): String {
+    suspend fun run(history: JSONArray, depth: Int = 0, readOnly: Boolean = false, maxTurns: Int = 0): String {
+        // Subagent tidak lebih tinggi dari HIGH agar hemat token.
+        val eff = if (depth > 0 && store.effort.ordinal > Effort.HIGH.ordinal) Effort.HIGH else store.effort
+        val limit = if (maxTurns > 0) maxTurns else eff.maxTurns
+        var reviewsLeft = if (depth == 0) eff.reviews else 0
+        var mutated = false
         var finalText = ""
         var turns = 0
-        while (turns++ < maxTurns) {
+        while (turns++ < limit) {
             if (depth == 0 && lastContext > compactAt && history.length() > 2) compact(history, "")
             val show = depth == 0
             val id = if (show) ui.assistantStart() else -1L
             val sb = StringBuilder()
-            val res = llm.stream(systemProvider(), history, definitions(depth, readOnly)) {
+            val res = llm.stream(systemProvider(), history, definitions(depth, readOnly), effort = eff) {
                 sb.append(it)
                 if (show) ui.assistantText(id, sb.toString())
             }
@@ -61,11 +69,22 @@ class Agent(
 
             val calls = (0 until res.content.length()).map { res.content.getJSONObject(it) }
                 .filter { it.getString("type") == "tool_use" }
-            if (calls.isEmpty()) break
+            if (calls.isEmpty()) {
+                if (reviewsLeft > 0 && mutated) {
+                    reviewsLeft--
+                    mutated = false
+                    ui.notice("Review otomatis ${eff.reviews - reviewsLeft}/${eff.reviews}…")
+                    history.put(userMsg(REVIEW_PROMPT))
+                    continue
+                }
+                break
+            }
 
             val results = JSONArray()
             for (b in calls) {
-                val (out, isErr) = handleTool(b.getString("name"), b.getJSONObject("input"), depth, readOnly)
+                val name = b.getString("name")
+                val (out, isErr) = handleTool(name, b.getJSONObject("input"), depth, readOnly)
+                if (!isErr && name in ToolRunner.MUTATING) mutated = true
                 val r = JSONObject().put("type", "tool_result").put("tool_use_id", b.getString("id")).put("content", out)
                 if (isErr) r.put("is_error", true)
                 results.put(r)
@@ -76,7 +95,7 @@ class Agent(
     }
 
     private suspend fun handleTool(name: String, input: JSONObject, depth: Int, readOnly: Boolean): Pair<String, Boolean> {
-        ui.toolCall(depth, "$name(${tools.describe(name, input)})")
+        ui.toolCall(depth, name, "$name(${tools.describe(name, input)})")
         val result: Pair<String, Boolean> = when {
             readOnly && name !in ToolRunner.READ_ONLY -> "Error: tool tidak tersedia untuk subagent" to true
             name == "todo_write" -> todo(input)
@@ -85,7 +104,7 @@ class Agent(
             name == "skill" -> skillTool(input)
             else -> generic(name, input)
         }
-        ui.toolResult(depth, result.first)
+        ui.toolResult(depth, name, result.first)
         return result
     }
 
@@ -163,7 +182,7 @@ class Agent(
         appendUserText(msgs, "Ringkas seluruh percakapan di atas agar pekerjaan bisa dilanjutkan: tujuan pengguna, " +
             "keputusan penting, file yang dibuat/diubah (path), status todo, dan langkah berikutnya. " +
             "Jangan memanggil tool. $hint")
-        val res = llm.stream(systemProvider(), msgs, definitions(0, false), toolChoiceNone = true) { }
+        val res = llm.stream(systemProvider(), msgs, definitions(0, false), toolChoiceNone = true, effort = Effort.MEDIUM) { }
         ui.usage(res.usage, false)
         val summary = textOf(res.content)
         if (summary.isBlank()) { ui.notice("Compact gagal: ringkasan kosong."); return false }

@@ -270,7 +270,7 @@ class ToolRunner(initialRoot: File, private val http: OkHttpClient, readRoots: L
 
     private fun webFetch(url: String): String {
         require(url.startsWith("http://") || url.startsWith("https://")) { "URL harus http(s)" }
-        val req = Request.Builder().url(url).header("User-Agent", "AgadexCode/0.4").build()
+        val req = Request.Builder().url(url).header("User-Agent", "AgadexCode/0.5").build()
         http.newCall(req).execute().use { r ->
             val ct = r.header("Content-Type") ?: ""
             var t = r.peekBody(2_000_000).string()

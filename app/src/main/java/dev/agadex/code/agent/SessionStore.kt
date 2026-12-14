@@ -13,7 +13,7 @@ class SessionStore(private val dir: File) {
     fun save(id: String, title: String, history: JSONArray, lines: List<Line>) {
         val ls = JSONArray()
         lines.takeLast(300).forEach {
-            ls.put(JSONObject().put("id", it.id).put("kind", it.kind.name).put("text", it.text))
+            ls.put(JSONObject().put("id", it.id).put("kind", it.kind.name).put("text", it.text).put("tag", it.tag))
         }
         val o = JSONObject().put("id", id).put("title", title)
             .put("updated", System.currentTimeMillis()).put("history", history).put("lines", ls)
@@ -34,7 +34,7 @@ class SessionStore(private val dir: File) {
         val ls = o.getJSONArray("lines")
         Pair(o.getJSONArray("history"), (0 until ls.length()).map {
             val l = ls.getJSONObject(it)
-            Line(l.getLong("id"), Kind.valueOf(l.getString("kind")), l.getString("text"))
+            Line(l.getLong("id"), Kind.valueOf(l.getString("kind")), l.getString("text"), l.optString("tag", ""))
         })
     } catch (_: Exception) { null }
 }

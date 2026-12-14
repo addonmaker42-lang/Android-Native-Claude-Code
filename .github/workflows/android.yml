@@ -47,17 +47,20 @@ jobs:
           mkdir -p dist
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then VER="${GITHUB_REF_NAME#v}"; else VER="dev-${GITHUB_SHA::7}"; fi
           cp app/build/outputs/apk/debug/app-debug.apk "dist/AgadexCodeDebugVER${VER}.apk"
+          git archive --format=zip --prefix="AgadexCode-${VER}/" -o "dist/AgadexCodeSourceVER${VER}.zip" HEAD
 
       - uses: actions/upload-artifact@v4
         with:
           name: AgadexCode-debug-apk
-          path: dist/*.apk
+          path: dist/*
           if-no-files-found: error
 
       - name: Publish GitHub Release (tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.apk
+          files: |
+            dist/*.apk
+            dist/*.zip
           name: Agadex Code ${{ github.ref_name }}
           generate_release_notes: true

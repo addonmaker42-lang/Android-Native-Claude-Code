@@ -95,6 +95,10 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
     private val _ctx = MutableStateFlow(0)
     val ctx: StateFlow<Int> = _ctx
     private val _total = MutableStateFlow(Usage())
+    private val _effort = MutableStateFlow(store.effort)
+    val effort: StateFlow<Effort> = _effort
+    private val _hideBash = MutableStateFlow(store.hideBash)
+    val hideBash: StateFlow<Boolean> = _hideBash
     private val _skillNames = MutableStateFlow<List<String>>(emptyList())
     val skillNames: StateFlow<List<String>> = _skillNames
     private val _skillEditor = MutableStateFlow<SkillDraft?>(null)
@@ -108,8 +112,8 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
         override fun assistantStart(): Long = add(Kind.ASSISTANT, "")
         override fun assistantText(id: Long, text: String) = setText(id, text)
         override fun assistantDiscard(id: Long) = remove(id)
-        override fun toolCall(depth: Int, text: String) { add(Kind.TOOL, "  ".repeat(depth) + text) }
-        override fun toolResult(depth: Int, text: String) { add(Kind.RESULT, "  ".repeat(depth) + text.take(600)) }
+        override fun toolCall(depth: Int, name: String, text: String) { add(Kind.TOOL, "  ".repeat(depth) + text, tagOf(name)) }
+        override fun toolResult(depth: Int, name: String, text: String) { add(Kind.RESULT, "  ".repeat(depth) + text.take(600), tagOf(name)) }
         override fun notice(text: String) { add(Kind.SYSTEM, text) }
         override fun usage(u: Usage, main: Boolean) {
             _total.update { it + u }
@@ -127,16 +131,17 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
 
     init {
         perms.onChange = { _mode.value = it }
+        llm.onNotice = { add(Kind.SYSTEM, it) }
         refreshLabel()
         refreshSkills()
-        add(Kind.SYSTEM, "✻ Agadex Code v0.4\nWorkspace: ${tools.root.path}\nKetik /help untuk bantuan.")
+        add(Kind.SYSTEM, "✻ Agadex Code v0.5\nWorkspace: ${tools.root.path}\nKetik /help untuk bantuan.")
         if (!ready()) add(Kind.SYSTEM, "Provider aktif: ${store.provider.label}. Belum ada API key — ketuk ⚙ di header atau /key <apikey>. /provider untuk ganti penyedia.")
     }
 
     // ---------- helpers ----------
-    private fun add(kind: Kind, text: String): Long {
+    private fun add(kind: Kind, text: String, tag: String = ""): Long {
         val id = ids.getAndIncrement()
-        _lines.update { it + Line(id, kind, text) }
+        _lines.update { it + Line(id, kind, text, tag) }
         return id
     }
 
@@ -167,6 +172,7 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
                 "when the user's request matches. The user can also invoke skills directly with /<name>.\n")
             auto.take(40).forEach { sb.append("- ${it.name}: ${it.description.take(200)}\n") }
         }
+        store.effort.guidance.takeIf { it.isNotBlank() }?.let { sb.append("\n\n# Effort level\n").append(it) }
         if (perms.mode == Mode.PLAN) sb.append(PLAN_NOTE)
         return JSONArray().put(
             JSONObject().put("type", "text").put("text", sb.toString())
@@ -259,10 +265,10 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun bashDirect(cmd: String) {
         if (cmd.isEmpty()) return
-        add(Kind.TOOL, "bash($cmd)")
+        add(Kind.TOOL, "bash($cmd)", "bash")
         _busy.value = true
         job = viewModelScope.launch {
-            try { add(Kind.RESULT, tools.run("bash", JSONObject().put("command", cmd)).take(4000)) }
+            try { add(Kind.RESULT, tools.run("bash", JSONObject().put("command", cmd)).take(4000), "bash") }
             finally { _busy.value = false }
         }
     }
@@ -367,13 +373,20 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
             }
             "/mcp" -> mcpCommand(arg)
             "/todos" -> add(Kind.SYSTEM, _todos.value.joinToString("\n") { "${it.status}: ${it.content}" }.ifEmpty { "(tidak ada todo)" })
-            "/status" -> add(Kind.SYSTEM, "Provider: ${store.provider.label}\nModel: ${store.model}\nMode: ${perms.mode.label}\nWorkspace: ${tools.root.path}\n" +
+            "/status" -> add(Kind.SYSTEM, "Provider: ${store.provider.label}\nModel: ${store.model}\nEffort: ${store.effort.label}\nMode: ${perms.mode.label}\nWorkspace: ${tools.root.path}\n" +
                 "API key: ${if (store.apiKey.isEmpty()) "belum diset" else "tersimpan"}\nMCP: ${mcp.servers().size} server\n" +
                 "Aturan allow: ${perms.rules().size}\nSesi: $sessionId\nKonteks: ${_ctx.value} token")
             "/workspace" -> workspaceCommand(arg)
             "/pwd" -> add(Kind.SYSTEM, tools.root.path)
             "/ls" -> add(Kind.SYSTEM, tools.root.listFiles().orEmpty().sortedBy { it.name }
                 .joinToString("\n") { it.name + if (it.isDirectory) "/" else "" }.ifEmpty { "(kosong)" })
+            "/effort" -> {
+                val e = Effort.parse(arg)
+                if (e == null) add(Kind.SYSTEM, "Effort: ${store.effort.label}\nPilihan: " +
+                    Effort.entries.joinToString(" | ") { it.label } + "\n" + describeEffort(store.effort))
+                else setEffort(e)
+            }
+            "/hidebash" -> toggleHideBash()
             "/skills" -> listSkills()
             "/skill" -> skillCommand(arg)
             else -> {
@@ -443,6 +456,29 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+
+    // ---------- effort & tampilan ----------
+    private fun tagOf(name: String) = if (name == "bash") "bash" else ""
+
+    private fun describeEffort(e: Effort): String =
+        "thinking ${if (e.thinkingBudget > 0) "${e.thinkingBudget / 1000}k" else "off"}, maks ${e.maxTokens / 1000}k token, " +
+            "${e.maxTurns} giliran" + (if (e.reviews > 0) ", ${e.reviews}x review otomatis" else "") +
+            (if (e.ordinal >= Effort.ULTRA.ordinal) " (boros token)" else "")
+
+    fun setEffort(e: Effort) {
+        if (_busy.value) return
+        store.effort = e
+        _effort.value = e
+        add(Kind.SYSTEM, "Effort: ${e.label} — ${describeEffort(e)}")
+    }
+
+    fun cycleEffort() = setEffort(store.effort.next())
+
+    fun toggleHideBash() {
+        val v = !_hideBash.value
+        _hideBash.value = v
+        store.hideBash = v
     }
 
     // ---------- skills ----------
@@ -552,6 +588,7 @@ class TerminalViewModel(private val app: Application) : AndroidViewModel(app) {
             "/permissions    lihat/hapus aturan allow\n/memory  /init   AGADEX.md (atau ketik: # catatan)\n" +
             "/compact [hint] padatkan konteks\n/cost  /context  pemakaian token\n/clear  /resume [n]  /export\n" +
             "/mcp [add|remove|reconnect]\n/todos  /status  /workspace  /pwd  /ls\n" +
+            "/effort [low|medium|high|xhigh|ultra|ultracode+]  /hidebash (sembunyikan bash)\n" +
             "/skills  /skill new|edit|show|remove|import  /<nama-skill> [argumen]\n!skill <url>   pasang skill dari repo GitHub/.zip/SKILL.md\n" +
             "!perintah       jalankan shell langsung\n@path         sisipkan isi file ke prompt"
     }

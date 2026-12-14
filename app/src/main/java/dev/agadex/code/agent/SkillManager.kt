@@ -194,7 +194,7 @@ class SkillManager(
     private fun download(urls: List<String>, maxBytes: Long): ByteArray {
         var last = "tidak ada URL"
         for (u in urls) {
-            val req = Request.Builder().url(u).header("User-Agent", "AgadexCode/0.4").build()
+            val req = Request.Builder().url(u).header("User-Agent", "AgadexCode/0.5").build()
             http.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) { last = "HTTP ${r.code} ($u)"; return@use }
                 val buf = ByteArrayOutputStream()

@@ -55,6 +55,14 @@ class SecureStore(ctx: Context) {
         get() = Mode.parse(prefs.getString("mode", "") ?: "") ?: Mode.DEFAULT
         set(v) = prefs.edit().putString("mode", v.label).apply()
 
+    var effort: Effort
+        get() = Effort.parse(prefs.getString("effort", "") ?: "") ?: Effort.MEDIUM
+        set(v) = prefs.edit().putString("effort", v.label).apply()
+
+    var hideBash: Boolean
+        get() = prefs.getBoolean("hide_bash", false)
+        set(v) = prefs.edit().putBoolean("hide_bash", v).apply()
+
     var allowRules: Set<String>
         get() = (prefs.getStringSet("allow", emptySet()) ?: emptySet()).toSet()
         set(v) = prefs.edit().putStringSet("allow", v.toSet()).apply()
